@@ -5,7 +5,7 @@ set $down j
 set $up k
 set $right l
 set $term foot 
-set $menu wmenu-run   # or: fuzzel, wofi --show drun, rofi -show drun
+set $menu rofi -show drun # or: fuzzel, wofi --show drun, rofi -show drun
 
 ### Appearance
 font pango:JetBrainsMono Nerd Font 10
@@ -134,3 +134,6 @@ exec nm-applet --indicator                 # optional
 exec dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP=sway
 exec kanshi
 include /etc/sway/config.d/*
+
+
+bindsym $mod+Shift+p exec ~/.config/sway/power.sh
