@@ -1,0 +1,308 @@
+#!/usr/bin/env bash
+
+
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+APP_DIR="$HOME/Applications"
+DESKTOP_DIR="$HOME/.local/share/applications"
+ICON_DIR="$HOME/.local/share/icons/appman"
+
+mkdir -p "$APP_DIR" "$DESKTOP_DIR" "$ICON_DIR"
+
+# Generate a safe application ID
+make_id() {
+    local name
+    name="$(basename "$1" .AppImage)"
+    name="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g; s/--*/-/g; s/^-//; s/-$//')"
+    [[ -n "$name" ]] || name="appimage"
+    printf '%s' "$name"
+}
+
+# Read a field from a desktop file
+desktop_value() {
+    local file="$1"
+    local key="$2"
+
+    awk -v key="$key" '
+        /^\[Desktop Entry\]/ { section=1; next }
+        /^\[/ { section=0 }
+        section && index($0, key "=") == 1 {
+            sub(/^[^=]*=/, "")
+            print
+            exit
+        }
+    ' "$file" 2>/dev/null || true
+}
+
+# Escape desktop entry values
+desktop_escape() {
+    printf '%s' "$1" | sed \
+        -e 's/\\/\\\\/g' \
+        -e 's/;/\\;/g' \
+        -e 's/\n/\\n/g'
+}
+
+# Escape executable paths in Exec fields
+exec_escape() {
+    printf '%s' "$1" | sed \
+        -e 's/\\/\\\\/g' \
+        -e 's/"/\\"/g' \
+        -e 's/`/\\`/g' \
+        -e 's/\$/\\$/g'
+}
+
+# Extract application metadata
+extract_metadata() {
+    local binary="$1"
+    local tmp="$2"
+    local root="$tmp/squashfs-root"
+
+    if ! (cd "$tmp" && "$binary" --appimage-extract >/dev/null 2>&1); then
+        echo "Warning: Could not extract AppImage metadata."
+        return 0
+    fi
+
+    local desktop
+    desktop="$(find "$root" -type f -name '*.desktop' -print -quit)"
+
+    [[ -n "$desktop" ]] || return 0
+
+    APP_NAME="$(desktop_value "$desktop" Name)"
+    APP_COMMENT="$(desktop_value "$desktop" Comment)"
+    APP_CATEGORIES="$(desktop_value "$desktop" Categories)"
+    APP_ICON="$(desktop_value "$desktop" Icon)"
+    APP_TERMINAL="$(desktop_value "$desktop" Terminal)"
+
+    [[ -n "$APP_NAME" ]] || return 0
+
+    # Find the application icon
+    if [[ -n "$APP_ICON" ]]; then
+        local icon_base
+        icon_base="$(basename "$APP_ICON")"
+        icon_base="${icon_base%.*}"
+
+        FOUND_ICON="$(find "$root" -type f \
+            \( -iname "$icon_base.png" \
+            -o -iname "$icon_base.svg" \
+            -o -iname "$icon_base.xpm" \
+            -o -iname "$icon_base.ico" \) \
+            -print -quit)"
+    fi
+
+    # Fallback to .DirIcon
+    if [[ -z "$FOUND_ICON" && -e "$root/.DirIcon" ]]; then
+        FOUND_ICON="$root/.DirIcon"
+    fi
+}
+
+install_app() {
+    local source="$1"
+    local id="${2:-$(make_id "$source")}"
+
+    [[ -f "$source" ]] || {
+        echo "Error: File not found."
+        return 1
+    }
+
+    local stage
+    stage="$(mktemp -d "$APP_DIR/.stage.XXXXXX")"
+
+    local tmp
+    tmp="$(mktemp -d)"
+
+    local backup="$APP_DIR/.backup-$id"
+    local target="$APP_DIR/$id"
+
+    APP_NAME=""
+    APP_COMMENT=""
+    APP_CATEGORIES=""
+    APP_ICON=""
+    APP_TERMINAL="false"
+    FOUND_ICON=""
+
+    cleanup() {
+        rm -rf -- "$stage" "$tmp"
+    }
+    trap cleanup RETURN
+
+    echo "Preparing AppImage..."
+
+    cp -- "$source" "$stage/AppImage"
+    chmod +x "$stage/AppImage"
+
+    echo "Extracting metadata..."
+
+    extract_metadata "$stage/AppImage" "$tmp"
+
+    [[ -n "$APP_NAME" ]] || APP_NAME="$id"
+    [[ -n "$APP_CATEGORIES" ]] || APP_CATEGORIES="Utility;"
+
+    # Preserve the old installation until staging is complete
+    rm -rf -- "$backup"
+
+    if [[ -d "$target" ]]; then
+        mv -- "$target" "$backup"
+    fi
+
+    if ! mv -- "$stage" "$target"; then
+        [[ -d "$backup" ]] && mv -- "$backup" "$target"
+        echo "Installation failed."
+        return 1
+    fi
+
+    # Install icon
+    local icon_path=""
+
+    if [[ -n "$FOUND_ICON" && -f "$FOUND_ICON" ]]; then
+        local extension="${FOUND_ICON##*.}"
+        icon_path="$ICON_DIR/$id.$extension"
+        cp -L -- "$FOUND_ICON" "$icon_path"
+    fi
+
+    # Remove obsolete icon files
+    find "$ICON_DIR" -maxdepth 1 -type f \
+        -name "$id.*" ! -path "$icon_path" -delete
+
+    # Create desktop entry
+    local desktop="$DESKTOP_DIR/appman-$id.desktop"
+    local executable="$target/AppImage"
+
+    {
+        echo "[Desktop Entry]"
+        echo "Version=1.0"
+        echo "Type=Application"
+        echo "Name=$(desktop_escape "$APP_NAME")"
+        echo "Exec=\"$(exec_escape "$executable")\""
+        echo "Terminal=${APP_TERMINAL:-false}"
+        echo "Categories=$APP_CATEGORIES"
+
+        [[ -n "$APP_COMMENT" ]] &&
+            echo "Comment=$(desktop_escape "$APP_COMMENT")"
+
+        [[ -n "$icon_path" ]] &&
+            echo "Icon=$icon_path"
+
+    } > "$desktop"
+
+    rm -rf -- "$backup"
+
+    echo
+    echo "Successfully installed: $APP_NAME"
+    echo "Application ID: $id"
+}
+
+list_apps() {
+    printf '%-22s %s\n' "APPLICATION ID" "APPLICATION NAME"
+    printf '%-22s %s\n' "----------------------" "----------------------"
+
+    for dir in "$APP_DIR"/*/; do
+        [[ -d "$dir" ]] || continue
+        [[ -x "$dir/AppImage" ]] || continue
+
+        local id name
+        id="$(basename "$dir")"
+        name="$id"
+
+        if [[ -f "$dir/.appman-name" ]]; then
+            name="$(cat "$dir/.appman-name")"
+        fi
+
+        printf '%-22s %s\n' "$id" "$name"
+    done
+}
+
+launch_app() {
+    local id="$1"
+    local binary="$APP_DIR/$id/AppImage"
+
+    [[ -x "$binary" ]] || {
+        echo "Application not found: $id"
+        return 1
+    }
+
+    "$binary" >/dev/null 2>&1 &
+    echo "Launched: $id"
+}
+
+remove_app() {
+    local id="$1"
+
+    [[ -d "$APP_DIR/$id" ]] || {
+        echo "Application not found: $id"
+        return 1
+    }
+
+    read -r -p "Remove $id? [y/N] " answer
+
+    [[ "$answer" =~ ^[Yy]$ ]] || return 0
+
+    rm -rf -- "$APP_DIR/$id"
+    rm -f -- "$DESKTOP_DIR/appman-$id.desktop"
+    rm -f -- "$ICON_DIR/$id".*
+
+    echo "Removed: $id"
+}
+
+show_info() {
+    local id="$1"
+    local binary="$APP_DIR/$id/AppImage"
+
+    [[ -x "$binary" ]] || {
+        echo "Application not found: $id"
+        return 1
+    }
+
+    echo "Application: $id"
+    echo "Location:   $binary"
+    echo "Size:       $(du -h "$binary" | cut -f1)"
+}
+
+usage() {
+    cat <<EOF
+AppImage Manager
+
+Usage:
+  appman install FILE.AppImage [ID]
+  appman update ID FILE.AppImage
+  appman list
+  appman launch ID
+  appman remove ID
+  appman info ID
+
+Examples:
+  appman install ~/Downloads/Obsidian.AppImage
+  appman update obsidian ~/Downloads/Obsidian-new.AppImage
+  appman list
+  appman launch obsidian
+  appman info obsidian
+  appman remove obsidian
+EOF
+}
+
+case "${1:-}" in
+    install)
+        install_app "${2:?Specify an AppImage file}" "${3:-}"
+        ;;
+    update)
+        install_app "${3:?Specify a replacement AppImage}" \
+            "${2:?Specify an application ID}"
+        ;;
+    list)
+        list_apps
+        ;;
+    launch)
+        launch_app "${2:?Specify an application ID}"
+        ;;
+    remove)
+        remove_app "${2:?Specify an application ID}"
+        ;;
+    info)
+        show_info "${2:?Specify an application ID}"
+        ;;
+    *)
+        usage
+        ;;
+esac
+
