@@ -1,0 +1,116 @@
+/* ==========================================
+   MINIMAL DARK — ROFI THEME
+   Matches the Waybar palette and flat geometry
+   ========================================== */
+
+* {
+    font: "JetBrainsMono Nerd Font 12";
+
+    bg: #9aa2ad;
+    text: #14161b;
+    dim: #323741;
+    muted: #2c313a;
+    accent: #101318;
+    accent-bg: rgba(255, 255, 255, 28%);
+    line: rgba(0, 0, 0, 14%);
+    urgent: #6e1620;
+    urgent-bg: rgba(110, 22, 32, 18%);
+
+    border: 0px;
+    border-radius: 0px;
+}
+
+window {
+    location: north;
+    anchor: north;
+    width: 100%;
+    y-offset: 36px;
+    background-color: @bg;
+    border: 0px 0px 1px 0px;
+    border-color: @line;
+    padding: 0px;
+}
+
+mainbox {
+    background-color: transparent;
+    border: 0px;
+    padding: 0px;
+    spacing: 0px;
+    children: [ "inputbar", "listview" ];
+}
+
+inputbar {
+    background-color: transparent;
+    text-color: @text;
+    border: 0px 0px 1px 0px;
+    border-color: @line;
+    padding: 9px 12px;
+    spacing: 12px;
+    children: [ "prompt", "entry" ];
+}
+
+prompt {
+    text-color: @accent;
+    padding: 2px;
+}
+
+entry {
+    text-color: #101318;
+    placeholder: "Type to search…";
+    placeholder-color: #323741;
+    padding: 0px;
+}
+
+
+listview {
+    background-color: transparent;
+    padding: 4px 0px 6px 0px;
+    spacing: 0px;
+    lines: 8;
+    dynamic: true;
+    scrollbar: false;
+}
+
+element {
+    background-color: transparent;
+    text-color: @muted;
+    padding: 7px 12px;
+    border: 0px;
+    border-radius: 0px;
+}
+
+element.selected.normal {
+    background-color: @accent-bg;
+    text-color: @accent;
+}
+
+element.normal.urgent {
+    text-color: @urgent;
+}
+
+element.selected.urgent {
+    background-color: @urgent-bg;
+    text-color: @urgent;
+}
+
+element-text,
+element-icon {
+    background-color: inherit;
+    text-color: inherit;
+}
+
+element-icon {
+    size: 1.2em;
+}
+
+message {
+    background-color: transparent;
+    text-color: @text;
+    border: 0px 0px 1px 0px;
+    border-color: @line;
+    padding: 8px 12px;
+}
+
+textbox {
+    text-color: @text;
+}

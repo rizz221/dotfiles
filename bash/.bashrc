@@ -262,3 +262,7 @@ fcd() {
 
 
 eval "$(fzf --bash)"
+
+PS1='\[\e[38;5;208m\]\w\[\e[0m\] \[\e[38;5;223m\]❯ \[\e[0m\]'
+
+alias em='emacs -nw'

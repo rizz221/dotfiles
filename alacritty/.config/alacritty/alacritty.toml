@@ -1,0 +1,58 @@
+[window]
+opacity = 0.95
+padding = { x = 12, y = 10 }
+decorations = "none"
+[font]
+size=16
+
+
+
+[colors.primary]
+background = "#1b120c"
+foreground = "#f5dfc4"
+dim_foreground = "#b88b68"
+bright_foreground = "#fff1df"
+
+[colors.cursor]
+text = "#1b120c"
+cursor = "#ffb45f"
+
+[colors.vi_mode_cursor]
+text = "#1b120c"
+cursor = "#f28c28"
+
+[colors.selection]
+text = "#fff1df"
+background = "#75401d"
+
+[colors.normal]
+black   = "#24170f"
+red     = "#d95d39"
+green   = "#a8a15b"
+yellow  = "#f28c28"
+blue    = "#b87946"
+magenta = "#b56b4a"
+cyan    = "#d49a62"
+white   = "#e8c19c"
+
+[colors.bright]
+black   = "#75401d"
+red     = "#f07850"
+green   = "#c5bd78"
+yellow  = "#ffb45f"
+blue    = "#d08b54"
+magenta = "#d18a69"
+cyan    = "#efb77d"
+white   = "#fff1df"
+
+[colors.dim]
+black   = "#1b120c"
+red     = "#93432d"
+green   = "#777543"
+yellow  = "#b66b27"
+blue    = "#875b3d"
+magenta = "#814c3c"
+cyan    = "#9c704e"
+white   = "#b89a7e"
+
+

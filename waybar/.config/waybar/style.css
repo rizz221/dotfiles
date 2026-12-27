@@ -1,67 +1,114 @@
+/* ==========================================
+   MINIMAL DARK — WAYBAR THEME
+   Single floating bar, muted neutrals, one accent
+   ========================================== */
+
 * {
-    font-family: "JetBrainsMono Nerd Font", sans-serif;
-    font-size: 13px;
+    font-family: "JetBrainsMono Nerd Font", monospace;
+    font-size: 12px;
+    font-weight: 500;
+    min-height: 0;
     border: none;
     border-radius: 0;
-    min-height: 0;
 }
 
 window#waybar {
-    background: rgba(26, 27, 38, 0.92);
-    color: #a9b1d6;
+    background: rgba(20, 22, 27, 0.96);
+    color: #c8cdd6;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+#modules-left {
+    padding-left: 12px;
+}
+
+#modules-right {
+    padding-right: 12px;
+}
+
+/* Tooltips */
+tooltip {
+    background: rgba(20, 22, 27, 0.97);
+    color: #c8cdd6;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+tooltip label {
+    color: #c8cdd6;
+    padding: 4px 6px;
 }
 
 /* Workspaces */
 #workspaces button {
-    padding: 0 10px;
-    color: #565f89;
     background: transparent;
-    border-bottom: 2px solid transparent;
+    color: #6c7280;
+    padding: 2px 10px;
+    transition: background 0.15s ease, color 0.15s ease;
 }
+
 #workspaces button:hover {
-    background: #292e42;
-    color: #c0caf5;
+    background: rgba(255, 255, 255, 0.07);
+    color: #e5e9f0;
+    box-shadow: none;
 }
+
 #workspaces button.focused {
-    color: #7aa2f7;
-    border-bottom: 2px solid #7aa2f7;
+    background: rgba(138, 169, 232, 0.18);
+    color: #a9c4ff;
 }
+
 #workspaces button.urgent {
-    color: #1a1b26;
-    background: #f7768e;
+    background: rgba(224, 108, 117, 0.22);
+    color: #f08a93;
 }
 
-/* Shared module styling */
-#clock, #cpu, #memory, #temperature, #backlight, #battery,
-#network, #pulseaudio, #language, #tray, #mode {
+/* Sway mode */
+#mode {
+    background: rgba(138, 169, 232, 0.2);
+    color: #a9c4ff;
     padding: 0 10px;
-    margin: 4px 0;
-    background: #24283b;
-    border-radius: 8px;
 }
 
-#mode        { background: #f7768e; color: #1a1b26; font-weight: bold; }
-#window      { padding: 0 10px; color: #c0caf5; }
-#clock       { color: #7aa2f7; font-weight: bold; }
-#cpu         { color: #7dcfff; }
-#memory      { color: #bb9af7; }
-#temperature { color: #e0af68; }
-#backlight   { color: #e0af68; }
-#pulseaudio  { color: #9ece6a; }
-#network     { color: #73daca; }
-#language    { color: #ff9e64; }
-#battery     { color: #9ece6a; }
-
-#temperature.critical { background: #f7768e; color: #1a1b26; }
-#pulseaudio.muted     { color: #565f89; }
-#network.disconnected { color: #f7768e; }
-#battery.warning      { color: #e0af68; }
-#battery.critical     { background: #f7768e; color: #1a1b26; }
-#battery.charging     { color: #9ece6a; }
-
-tooltip {
-    background: #1a1b26;
-    border: 1px solid #414868;
-    border-radius: 8px;
+/* Active window title */
+#window {
+    color: #8b93a1;
+    padding: 0 8px;
 }
-tooltip label { color: #c0caf5; }
+
+/* Clock */
+#clock {
+    color: #e5e9f0;
+    font-weight: 600;
+    padding: 0 10px;
+}
+
+/* System modules */
+#pulseaudio,
+#network,
+#cpu,
+#memory,
+#tray {
+    color: #9aa2b1;
+    padding: 0 6px;
+}
+
+#pulseaudio:hover,
+#network:hover,
+#cpu:hover,
+#memory:hover {
+    color: #e5e9f0;
+}
+
+#pulseaudio.muted,
+#network.disconnected {
+    color: #e06c75;
+}
+
+/* System tray */
+#tray > .passive {
+    opacity: 0.65;
+}
+
+#tray > .needs-attention {
+    background: rgba(224, 108, 117, 0.25);
+}

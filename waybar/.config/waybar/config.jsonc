@@ -1,108 +1,82 @@
 {
     "layer": "top",
     "position": "top",
-    "height": 32,
+    "height": 36,
     "spacing": 6,
 
-    "modules-left": ["sway/workspaces", "sway/mode", "sway/window"],
-    "modules-center": ["clock"],
+    "modules-left": [
+        "sway/workspaces",
+        "sway/mode",
+        "sway/window"
+    ],
+
+    "modules-center": [
+        "clock"
+    ],
+
     "modules-right": [
-        "tray",
-        "sway/language",
         "pulseaudio",
-        "backlight",
         "network",
         "cpu",
         "memory",
-        "temperature",
-        "battery"
+        "tray"
     ],
 
     "sway/workspaces": {
         "disable-scroll": true,
-        "all-outputs": true,
+        "all-outputs": false,
+        "show-empty": false,
         "format": "{name}"
     },
 
     "sway/mode": {
-        "format": " {}"
-    },
-
-    "sway/window": {
-        "max-length": 50,
+        "format": " {}",
         "tooltip": false
     },
 
-    "sway/language": {
-        "format": "  {short}",
+    "sway/window": {
+        "max-length": 48,
+        "format": "{title}",
         "tooltip": false
     },
 
     "clock": {
-        "format": "{:%a %d %b  %H:%M}",
-        "format-alt": "{:%Y-%m-%d}",
-        "tooltip-format": "<tt>{calendar}</tt>",
-        "calendar": {
-            "mode": "month",
-            "on-scroll": 1,
-            "format": {
-                "today": "<span color='#7aa2f7'><b>{}</b></span>"
-            }
-        }
-    },
-
-    "cpu": {
-        "format": "  {usage}%",
-        "interval": 3,
-        "tooltip": false
-    },
-
-    "memory": {
-        "format": "  {percentage}%",
-        "tooltip-format": "{used:0.1f}G / {total:0.1f}G"
-    },
-
-    "temperature": {
-        "critical-threshold": 80,
-        "format": " {temperatureC}°C",
-        "format-critical": " {temperatureC}°C"
-    },
-
-    "backlight": {
-        "format": "{icon} {percent}%",
-        "format-icons": ["", "", ""],
-        "on-scroll-up": "brightnessctl set 5%+",
-        "on-scroll-down": "brightnessctl set 5%-"
-    },
-
-    "battery": {
-        "states": { "warning": 25, "critical": 10 },
-        "format": "{icon} {capacity}%",
-        "format-charging": " {capacity}%",
-        "format-plugged": " {capacity}%",
-        "format-icons": ["", "", "", "", ""],
-        "tooltip-format": "{timeTo}"
-    },
-
-    "network": {
-        "format-wifi": "  {essid}",
-        "format-ethernet": "  {ipaddr}",
-        "format-disconnected": "  offline",
-        "tooltip-format": "{ifname}: {ipaddr}\n {bandwidthUpBytes}  {bandwidthDownBytes}",
-        "on-click": "foot -e nmtui"
+        "interval": 60,
+        "format": "{0:%H:%M}  <span color='#6c7280'>{0:%a %d}</span>",
+        "tooltip": true,
+        "tooltip-format": "<tt>{calendar}</tt>"
     },
 
     "pulseaudio": {
+        "scroll-step": 5,
         "format": "{icon} {volume}%",
-        "format-muted": " muted",
-        "format-icons": { "default": ["", "", ""] },
-        "on-click": "pavucontrol",
-        "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
-        "scroll-step": 5
+        "format-muted": "󰝟",
+        "format-icons": {
+            "headphone": "",
+            "hands-free": "",
+            "default": ["", "", ""]
+        }
+    },
+
+    "network": {
+        "interval": 5,
+        "format-wifi": " {essid}",
+        "format-ethernet": "󰈀",
+        "format-disconnected": "󰖪",
+        "tooltip-format": "{ifname}: {ipaddr}/{cidr}"
+    },
+
+    "cpu": {
+        "interval": 5,
+        "format": " {usage}%"
+    },
+
+    "memory": {
+        "interval": 5,
+        "format": "󰍛 {percentage}%"
     },
 
     "tray": {
-        "icon-size": 16,
         "spacing": 8
     }
 }

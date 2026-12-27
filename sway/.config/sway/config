@@ -14,26 +14,26 @@ gaps inner 6
 gaps outer 2
 smart_borders on
 
-# Tokyo Night-ish colors    border   bg       text     indicator child_border
-client.focused              #7aa2f7  #7aa2f7  #1a1b26  #bb9af7   #7aa2f7
-client.unfocused            #414868  #1a1b26  #a9b1d6  #414868   #414868
-client.focused_inactive     #414868  #1a1b26  #a9b1d6  #414868   #414868
-client.urgent               #f7768e  #f7768e  #1a1b26  #f7768e   #f7768e
+# Minimal Dark colors           border    bg       text     indicator child_border
+client.focused                 #a9c4ff  #14161b  #e5e9f0  #a9c4ff  #9aa2ad
+client.focused_inactive        #6c7280  #14161b  #8b93a1  #6c7280  #3a3f4a
+client.unfocused               #3a3f4a  #14161b  #6c7280  #3a3f4a  #2a2e37
+client.urgent                  #e06c75  #14161b  #f08a93  #e06c75  #e06c75
 
-output * bg #1a1b26 solid_color
+output * bg  '~/Pictures/wallhaven-jer7jw.png' fit
 # output eDP-1 resolution 1920x1080 position 0,0 scale 1
 
 ### Idle / lock (needs swayidle + swaylock)
 exec swayidle -w \
-    timeout 300 'swaylock -f -c 1a1b26' \
+    timeout 300 'swaylock -f -c 14161b' \
     timeout 600 'swaymsg "output * power off"' \
         resume 'swaymsg "output * power on"' \
-    before-sleep 'swaylock -f -c 1a1b26'
+    before-sleep 'swaylock -f -c 14161b'
 
 ### Input
 input type:keyboard {
     xkb_layout us,ir
-    xkb_options grp:alt_shift_toggle,caps:escape
+    xkb_options grp:win_space_toggle,caps:escape
     repeat_delay 250
     repeat_rate 40
 }
@@ -49,7 +49,7 @@ bindsym $mod+d exec $menu
 bindsym $mod+Shift+q kill
 bindsym $mod+Shift+c reload
 bindsym $mod+Shift+e exec swaynag -t warning -m 'Exit sway?' -B 'Yes' 'swaymsg exit'
-bindsym $mod+Ctrl+l exec swaylock -f -c 1a1b26
+bindsym $mod+Ctrl+l exec swaylock -f -c 14161b
 floating_modifier $mod normal
 
 # Focus / move
@@ -61,6 +61,10 @@ bindsym $mod+Shift+$left move left
 bindsym $mod+Shift+$down move down
 bindsym $mod+Shift+$up move up
 bindsym $mod+Shift+$right move right
+
+bindsym --locked $mod+F1 exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+bindsym --locked $mod+F2 exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+bindsym --locked $mod+F3 exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
 
 # Workspaces
 bindsym $mod+1 workspace number 1
@@ -111,6 +115,9 @@ bindsym $mod+r mode "resize"
 bindsym --locked XF86AudioRaiseVolume exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
 bindsym --locked XF86AudioLowerVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
 bindsym --locked XF86AudioMute exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+bindsym --locked Shift+F1 exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+bindsym --locked Shift+F2 exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
+bindsym --locked Shift+F3 exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
 bindsym --locked XF86MonBrightnessUp exec brightnessctl set 5%+
 bindsym --locked XF86MonBrightnessDown exec brightnessctl set 5%-
 
