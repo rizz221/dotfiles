@@ -1,0 +1,724 @@
+#!/usr/bin/env python3
+"""wallchooser - rofi wallpaper chooser for SwayWM.
+
+Picks wallpapers with rofi (image thumbnails), applies them via Sway's IPC
+(`swaymsg output ... bg ...`), and persists them as native `output ... bg` lines
+in an included Sway config file so reloads and restarts keep your wallpaper(s).
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import fcntl
+import fnmatch
+import hashlib
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from typing import NoReturn
+from uuid import uuid4
+
+VERSION = "2.1.0"
+
+MODES = ("fit", "fill", "stretch", "center", "tile")
+IMAGE_EXTS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
+    ".tif", ".tiff", ".avif", ".jxl",
+}
+
+HOME = Path.home()
+XDG_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or (HOME / ".config"))
+XDG_STATE = Path(os.environ.get("XDG_STATE_HOME") or (HOME / ".local" / "state"))
+XDG_CACHE = Path(os.environ.get("XDG_CACHE_HOME") or (HOME / ".cache"))
+
+CONFIG_FILE = XDG_CONFIG / "wallchooser" / "config"
+STATE_DIR = XDG_STATE / "wallchooser"
+STATE_FILE = STATE_DIR / "state"
+STATE_LOCK = STATE_DIR / ".lock"
+THUMB_DIR = XDG_CACHE / "wallchooser" / "thumbs"
+SWAY_DROPIN = XDG_CONFIG / "sway" / "wallpaper.conf"
+
+DEFAULT_CONFIG = {
+    "WALLPAPER_DIRS": [
+        "$HOME/Pictures",
+        "$HOME/Wallpapers",
+        "$HOME/wallpapers",
+        "/usr/share/backgrounds",
+        "/usr/share/wallpapers",
+    ],
+    "MODE": "fit",
+    "TARGET": "all",
+    "MAX_DEPTH": 4,
+}
+
+ROFI_THEME = r"""
+* {
+    bg: #14161b;
+    bg-alt: #1e222b;
+    fg: #e5e9f0;
+    fg-dim: #8b93a1;
+    accent: #a9c4ff;
+    background-color: transparent;
+    text-color: @fg;
+    font: "Terminess Nerd Font Mono 11";
+}
+window {
+    width: 700px;
+    background-color: @bg;
+    border: 2px;
+    border-color: @accent;
+    border-radius: 8px;
+}
+mainbox {
+    children: [ inputbar, message, listview ];
+    padding: 10px;
+}
+inputbar {
+    children: [ prompt, entry ];
+    background-color: @bg-alt;
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin: 0 0 8px 0;
+}
+prompt {
+    text-color: @accent;
+    margin: 0 8px 0 0;
+}
+entry {
+    text-color: @fg;
+    placeholder: "Search wallpapers...";
+    placeholder-color: @fg-dim;
+}
+message {
+    background-color: @bg-alt;
+    border-radius: 6px;
+    padding: 6px 10px;
+    margin: 0 0 8px 0;
+}
+textbox {
+    text-color: @fg-dim;
+}
+listview {
+    lines: 10;
+    scrollbar: false;
+    spacing: 4px;
+}
+element {
+    padding: 5px 8px;
+    border-radius: 6px;
+}
+element selected {
+    background-color: @accent;
+    text-color: @bg;
+}
+element-icon {
+    size: 40px;
+    margin: 0 10px 0 0;
+}
+element-text {
+    vertical-align: 0.5;
+}
+"""
+
+
+def die(msg: str) -> NoReturn:
+    print(f"wallchooser: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+_ASSIGN_RE = re.compile(
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\([^)]*\)|\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\n#]+)",
+    re.S,
+)
+
+
+def expand_dir(d: str) -> str:
+    return os.path.expandvars(os.path.expanduser(d))
+
+
+def load_config() -> dict:
+    cfg = {
+        "WALLPAPER_DIRS": list(DEFAULT_CONFIG["WALLPAPER_DIRS"]),
+        "MODE": DEFAULT_CONFIG["MODE"],
+        "TARGET": DEFAULT_CONFIG["TARGET"],
+        "MAX_DEPTH": DEFAULT_CONFIG["MAX_DEPTH"],
+    }
+    if not CONFIG_FILE.is_file():
+        return cfg
+
+    text = CONFIG_FILE.read_text(encoding="utf-8", errors="replace")
+    text = re.sub(r"(?m)^\s*#.*$", "", text)
+    for m in _ASSIGN_RE.finditer(text):
+        key, raw = m.group(1), m.group(2).strip()
+        if key not in cfg:
+            continue
+        if raw.startswith("(") and raw.endswith(")"):
+            raw = raw[1:-1]
+        try:
+            words = shlex.split(raw, comments=True, posix=True)
+        except ValueError:
+            continue
+        if not words:
+            continue
+        if key == "WALLPAPER_DIRS":
+            cfg[key] = [expand_dir(w) for w in words]
+        elif key in ("MODE", "TARGET") and words[0]:
+            cfg[key] = words[0]
+        elif key == "MAX_DEPTH":
+            try:
+                cfg[key] = max(1, int(words[0]))
+            except ValueError:
+                pass
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# Escaping for Sway IPC and Sway config files
+# ---------------------------------------------------------------------------
+
+_WORDEXP_SPECIALS = set('\\ \t\'"`$#*?[](){};&<>!~|,')
+
+
+def sway_escape(path: str) -> str:
+    """Escape for `swaymsg` (split_args + strip_quotes + wordexp)."""
+    out = []
+    for ch in path:
+        if ch in _WORDEXP_SPECIALS:
+            out.append("\\")
+        out.append(ch)
+    return "".join(out)
+
+
+_CONF_ONE_BS = set(" \t$#`*[](){};&<>!~|")
+
+
+def conf_escape(path: str) -> str:
+    """Escape for a native Sway config line (unescape_string + wordexp)."""
+    out = []
+    for ch in path:
+        if ch == "\\":
+            out.append("\\" * 4)
+        elif ch == "'":
+            out.append("\\" * 3 + "'")
+        elif ch == '"':
+            out.append("\\" * 3 + '"')
+        elif ch == "?":
+            out.append("\\" * 2 + "?")
+        elif ch in _CONF_ONE_BS:
+            out.append("\\" + ch)
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Sway IPC helpers
+# ---------------------------------------------------------------------------
+
+def get_outputs() -> list[dict]:
+    try:
+        res = subprocess.run(
+            ["swaymsg", "-t", "get_outputs", "-r"],
+            capture_output=True, text=True, check=True,
+        )
+        data = json.loads(res.stdout)
+        return data if isinstance(data, list) else []
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+        return []
+
+
+def active_outputs() -> list[str]:
+    return [o["name"] for o in get_outputs() if o.get("active") and o.get("name")]
+
+
+def resolve_target(t: str) -> str:
+    if t in ("all", "*"):
+        return "*"
+    if t == "focused":
+        for o in get_outputs():
+            if o.get("focused") is True and o.get("name"):
+                return str(o["name"])
+        return "*"
+    if not re.fullmatch(r"[a-zA-Z0-9._-]+", t):
+        die(f"Invalid output target: {t}")
+    return t
+
+
+def valid_mode(mode: str) -> bool:
+    return mode in MODES
+
+
+def apply_one(target: str, mode: str, path: str) -> bool:
+    if not os.path.isfile(path) or not valid_mode(mode):
+        return False
+    if not (target == "*" or re.fullmatch(r"[a-zA-Z0-9._-]+", target)):
+        return False
+    cmd_str = f"output {target} bg {sway_escape(path)} {mode}"
+    try:
+        res = subprocess.run(["swaymsg", cmd_str], capture_output=True, text=True)
+    except OSError:
+        return False
+    if res.returncode != 0:
+        return False
+    try:
+        parsed = json.loads(res.stdout)
+        return bool(isinstance(parsed, list) and parsed and parsed[0].get("success"))
+    except (json.JSONDecodeError, AttributeError):
+        # Non-JSON success output: exit status 0 is sufficient.
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Persistent state + native Sway config drop-in
+# ---------------------------------------------------------------------------
+
+@contextmanager
+def state_lock():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(STATE_LOCK, "w") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def _read_state_unlocked() -> list[tuple[str, str, str]]:
+    entries: list[tuple[str, str, str]] = []
+    if not STATE_FILE.is_file():
+        return entries
+    with open(STATE_FILE, encoding="utf-8", errors="surrogateescape") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            parts = line.split("\t", 2)
+            if len(parts) == 3 and valid_mode(parts[1]):
+                entries.append((parts[0], parts[1], parts[2]))
+    return entries
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(content)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def write_sway_dropin(entries: list[tuple[str, str, str]]) -> None:
+    # Wildcard first so specific per-output entries override it.
+    ordered = sorted(entries, key=lambda e: (e[0] != "*", e[0]))
+    lines = [
+        "# Generated by wallchooser - do not edit by hand.",
+        "# Re-applies chosen wallpaper(s) on Sway startup and reload.",
+    ]
+    for target, mode, path in ordered:
+        if not valid_mode(mode):
+            continue
+        if not (target == "*" or re.fullmatch(r"[a-zA-Z0-9._-]+", target)):
+            continue
+        lines.append(f"output {target} bg {conf_escape(path)} {mode}")
+    _atomic_write(SWAY_DROPIN, "\n".join(lines) + "\n")
+
+
+def warn_if_not_included() -> None:
+    """Warn if the main Sway config doesn't appear to include the drop-in."""
+    config = XDG_CONFIG / "sway" / "config"
+    try:
+        text = config.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for line in text.splitlines():
+        parts = line.split(maxsplit=1)
+        if len(parts) == 2 and parts[0] == "include":
+            pattern = expand_dir(parts[1].strip().strip("\"'"))
+            if fnmatch.fnmatch(str(SWAY_DROPIN), os.path.join(str(config.parent), pattern)):
+                return
+    print(f"wallchooser: the wallpaper may not persist; add 'include {SWAY_DROPIN}' "
+          f"to {config}", file=sys.stderr)
+
+
+def save_state(target: str, mode: str, path: str) -> None:
+    with state_lock():
+        existing = [] if target == "*" else [
+            e for e in _read_state_unlocked() if e[0] != target
+        ]
+        existing.append((target, mode, path))
+        body = "".join(f"{t}\t{m}\t{p}\n" for t, m, p in existing)
+        _atomic_write(STATE_FILE, body)
+        write_sway_dropin(existing)
+
+
+def restore_wallpapers() -> None:
+    with state_lock():
+        entries = _read_state_unlocked()
+    entries.sort(key=lambda e: (e[0] != "*", e[0]))
+    failed = False
+    for target, mode, path in entries:
+        if not apply_one(target, mode, path):
+            print(f"wallchooser: could not restore {path} on {target}", file=sys.stderr)
+            failed = True
+    if failed:
+        sys.exit(1)
+
+
+def current_for(target: str) -> tuple[str, str] | None:
+    entries = _read_state_unlocked()
+    for t, m, p in entries:
+        if t == target:
+            return m, p
+    if target != "*":
+        for t, m, p in entries:
+            if t == "*":
+                return m, p
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Wallpaper discovery & thumbnails
+# ---------------------------------------------------------------------------
+
+def scan_wallpapers(dirs: list[str], max_depth: int) -> list[str]:
+    found: set[str] = set()
+    for raw in dirs:
+        root = os.path.abspath(expand_dir(raw))
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=True):
+            rel = os.path.relpath(dirpath, root)
+            depth = 0 if rel == "." else rel.count(os.sep) + 1
+            # Prune hidden / special dirs and anything beyond depth limit
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not d.startswith(".") and d != "@eaDir" and depth + 1 < max_depth
+            )
+            for name in sorted(filenames):
+                if name.startswith("."):
+                    continue
+                if Path(name).suffix.lower() not in IMAGE_EXTS:
+                    continue
+                full = os.path.join(dirpath, name)
+                full = os.path.realpath(full)
+                if "\n" in full or "\t" in full:
+                    continue
+                if os.path.isfile(full):
+                    found.add(full)
+    return sorted(found)
+
+
+def build_menu_model(paths: list[str]) -> tuple[list[str], dict[str, str]]:
+    counts = collections.Counter(os.path.basename(p) for p in paths)
+    by_label: dict[str, str] = {}
+    labels: list[str] = []
+    for p in paths:
+        base = os.path.basename(p)
+        if counts[base] > 1:
+            label = f"{os.path.basename(os.path.dirname(p))}/{base}"
+        else:
+            label = base
+        if label in by_label and by_label[label] != p:
+            label = p
+        by_label[label] = p
+        labels.append(label)
+    return labels, by_label
+
+
+def thumb_for(path: str) -> str:
+    try:
+        st = os.stat(path)
+        meta = f"{int(st.st_mtime)}:{st.st_size}"
+    except OSError:
+        meta = "0:0"
+    key = hashlib.md5(f"{path}|{meta}".encode("utf-8", errors="surrogateescape")).hexdigest()
+    return str(THUMB_DIR / f"{key}.png")
+
+
+def _make_thumb(src: str, dst: str) -> None:
+    tmp = f"{dst}.{os.getpid()}.{uuid4().hex[:8]}.tmp.png"
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-nostdin", "-y", "-i", src,
+                "-vf", "scale=320:320:force_original_aspect_ratio=decrease:flags=fast_bilinear,"
+                       "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-frames:v", "1", "-c:v", "png", "-f", "image2", tmp,
+            ],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+        )
+        if res.returncode == 0 and os.path.isfile(tmp):
+            os.replace(tmp, dst)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def build_thumbnails(paths: list[str], quiet: bool = True) -> dict[str, str]:
+    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    thumb_map = {p: thumb_for(p) for p in paths}
+    if not shutil.which("ffmpeg"):
+        return thumb_map
+    missing = []
+    for p, tp in thumb_map.items():
+        try:
+            if os.path.getsize(tp) > 0:
+                continue
+        except OSError:
+            pass
+        missing.append((p, tp))
+    if missing:
+        notify("Building thumbnails", f"{len(missing)} new images", quiet=quiet)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda item: _make_thumb(*item), missing))
+    return thumb_map
+
+
+# ---------------------------------------------------------------------------
+# Applying + notifications
+# ---------------------------------------------------------------------------
+
+def notify(title: str, body: str, icon: str = "", quiet: bool = False) -> None:
+    if quiet or not shutil.which("notify-send"):
+        return
+    cmd = ["notify-send", "-a", "wallchooser", "-t", "3000"]
+    if icon and os.path.isfile(icon):
+        cmd += ["-i", icon]
+    cmd += [title, body]
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def apply_wallpaper(raw_target: str, mode: str, path: str, quiet: bool = False) -> None:
+    path = os.path.expanduser(path)
+    if not os.path.isfile(path):
+        die(f"Image not found: {path}")
+    path = os.path.realpath(path)
+    if "\n" in path or "\t" in path:
+        die("Path may not contain tabs or newlines.")
+    if not valid_mode(mode):
+        die(f"Invalid mode '{mode}' (use: {', '.join(MODES)})")
+    target = resolve_target(raw_target)
+
+    if not apply_one(target, mode, path):
+        die(f"Sway rejected 'output {target} bg ...' for {path}")
+
+    save_state(target, mode, path)
+    warn_if_not_included()
+
+    icon = thumb_for(path)
+    target_label = "all outputs" if target == "*" else target
+    notify("Wallpaper applied", f"{os.path.basename(path)}  [{mode} on {target_label}]", icon, quiet)
+
+
+# ---------------------------------------------------------------------------
+# Rofi UI
+# ---------------------------------------------------------------------------
+
+def pick_rofi(mode: str, target: str, dirs: list[str], max_depth: int, quiet: bool) -> None:
+    if not shutil.which("rofi"):
+        die("rofi is not installed.")
+    if not os.environ.get("SWAYSOCK"):
+        die("SWAYSOCK is not set - run inside a Sway session.")
+    if not valid_mode(mode):
+        die(f"Invalid mode '{mode}' (use: {', '.join(MODES)})")
+
+    paths = scan_wallpapers(dirs, max_depth)
+    if not paths:
+        die(f"No wallpapers found in: {' '.join(dirs)}")
+    labels, by_label = build_menu_model(paths)
+    thumb_map = build_thumbnails(paths, quiet)
+
+    query, row = "", 0
+    while True:
+        target_sway = resolve_target(target)
+        targets = ["all"] + active_outputs()
+
+        cur = current_for(target_sway)
+        msg = f"Mode: {mode}   •   Target: {target}"
+        if cur:
+            msg += f"   •   Current: {os.path.basename(cur[1])}"
+        msg += "\nAlt+m: mode    Alt+o: monitor    Alt+r: random    Esc: close"
+
+        chunks = []
+        for label in labels:
+            path = by_label[label]
+            tp = thumb_map.get(path, "")
+            if tp and os.path.isfile(tp):
+                chunks.append(f"{label}\0icon\x1f{tp}\n")
+            else:
+                chunks.append(f"{label}\n")
+        payload = "".join(chunks).encode("utf-8", errors="surrogateescape")
+
+        cmd = [
+            "rofi", "-dmenu", "-no-custom", "-i", "-show-icons",
+            "-p", "Wallpaper", "-window-title", "Wallpapers",
+            "-mesg", msg,
+            "-kb-custom-1", "Alt+m",
+            "-kb-custom-2", "Alt+o",
+            "-kb-custom-3", "Alt+r",
+            "-theme-str", ROFI_THEME,
+            "-format", "i\t" "f",  # row index, search text
+            "-filter", query,
+        ]
+        if not query:
+            cmd += ["-selected-row", str(row)]
+        try:
+            proc = subprocess.run(cmd, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except OSError as e:
+            die(f"Failed to launch rofi: {e}")
+
+        rc = proc.returncode
+        out = proc.stdout.decode("utf-8", errors="surrogateescape").rstrip("\n")
+        index, _, query = out.partition("\t")
+        if index.isdigit():
+            row = int(index)
+
+        if rc == 0:
+            if not index.isdigit():
+                continue
+            path = paths[int(index)]
+            apply_wallpaper(target, mode, path, quiet)
+            return
+        elif rc == 1:
+            return
+        elif rc == 10:  # Alt+m: cycle mode
+            mode = MODES[(MODES.index(mode) + 1) % len(MODES)] if mode in MODES else MODES[0]
+        elif rc == 11:  # Alt+o: cycle target
+            if target in targets:
+                target = targets[(targets.index(target) + 1) % len(targets)]
+            else:
+                target = targets[0]
+        elif rc == 12:  # Alt+r: random
+            chosen = random.choice(paths)
+            apply_wallpaper(target, mode, chosen, quiet)
+            return
+        else:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            hint = f": {err}" if err else " (is Xwayland running? Try: swaymsg exec xclock)"
+            die(f"rofi exited with status {rc}{hint}")
+
+
+# ---------------------------------------------------------------------------
+# CLI entry point
+# ---------------------------------------------------------------------------
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    epilog = (
+        "Inside rofi:\n"
+        "  Enter / click         Apply selected wallpaper\n"
+        "  Alt+m                 Cycle scaling mode (fit -> fill -> stretch -> center -> tile)\n"
+        "  Alt+o                 Cycle target (all outputs -> each active output)\n"
+        "  Alt+r                 Apply a random wallpaper immediately\n"
+        "  Esc                   Close without changing anything\n\n"
+        f"Config:  {CONFIG_FILE}\n"
+        f"State:   {STATE_FILE}\n"
+        f"Drop-in: {SWAY_DROPIN}\n"
+        f"Add to your Sway config: include {SWAY_DROPIN}\n"
+    )
+    p = argparse.ArgumentParser(
+        prog="wallchooser",
+        description="Interactive rofi wallpaper picker for SwayWM (default when run without args).",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("-m", "--mode", choices=MODES, default=None,
+                   help="Scaling mode (default from config, fit)")
+    p.add_argument("-o", "--output", dest="target", default=None, metavar="TARGET",
+                   help="Target output: 'all', 'focused', or connector name (e.g. HDMI-A-1)")
+    p.add_argument("-d", "--dir", dest="extra_dirs", action="append", default=[], metavar="DIR",
+                   help="Add an extra wallpaper directory to search (repeatable)")
+    action = p.add_mutually_exclusive_group()
+    action.add_argument("--set", dest="set_image", metavar="IMAGE",
+                   help="Apply a specific image file directly (same as positional IMAGE)")
+    action.add_argument("-r", "--random", action="store_true", help="Apply a random wallpaper immediately")
+    action.add_argument("-n", "--next", dest="do_next", action="store_true",
+                   help="Apply the next wallpaper in the list immediately")
+    action.add_argument("--restore", action="store_true",
+                   help="Re-apply saved wallpaper(s) immediately")
+    action.add_argument("--build-cache", action="store_true",
+                   help="Pre-build thumbnail cache and exit")
+    action.add_argument("--clear-cache", action="store_true",
+                   help="Delete cached thumbnails and exit")
+    p.add_argument("-q", "--quiet", action="store_true", help="Do not send desktop notifications")
+    p.add_argument("-V", "--version", action="version", version=f"wallchooser {VERSION} (python)")
+    action.add_argument("image", nargs="?", metavar="IMAGE", help="Image file to apply (positional)")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    cfg = load_config()
+
+    mode = args.mode if args.mode is not None else str(cfg["MODE"])
+    target = args.target if args.target is not None else str(cfg["TARGET"])
+    dirs = list(cfg["WALLPAPER_DIRS"]) + list(args.extra_dirs)
+    max_depth = int(cfg["MAX_DEPTH"])
+    quiet = args.quiet
+
+    if args.clear_cache:
+        shutil.rmtree(THUMB_DIR, ignore_errors=True)
+        print("Thumbnail cache cleared.")
+        return
+
+    if args.build_cache:
+        paths = scan_wallpapers(dirs, max_depth)
+        if not paths:
+            die(f"No wallpapers found in: {' '.join(dirs)}")
+        keep = set(build_thumbnails(paths).values())
+        for old in THUMB_DIR.glob("*.png"):
+            if str(old) not in keep:
+                old.unlink(missing_ok=True)
+        print(f"Thumbnails cached for {len(paths)} wallpapers in {THUMB_DIR}")
+        return
+
+    if args.restore:
+        restore_wallpapers()
+        return
+
+    set_image = args.set_image or args.image
+    if set_image:
+        apply_wallpaper(target, mode, set_image, quiet)
+        return
+
+    if args.random or args.do_next:
+        paths = scan_wallpapers(dirs, max_depth)
+        if not paths:
+            die(f"No wallpapers found in: {' '.join(dirs)}")
+        if args.random:
+            chosen = random.choice(paths)
+        else:
+            target_sway = resolve_target(target)
+            cur = current_for(target_sway)
+            cur_path = cur[1] if cur else None
+            try:
+                idx = paths.index(cur_path) + 1
+            except ValueError:
+                idx = 0
+            chosen = paths[idx % len(paths)]
+        apply_wallpaper(target, mode, chosen, quiet)
+        return
+
+    pick_rofi(mode, target, dirs, max_depth, quiet)
+
+
+if __name__ == "__main__":
+    main()

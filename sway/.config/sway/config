@@ -11,7 +11,7 @@ set $menu rofi -show drun # or: fuzzel, wofi --show drun, rofi -show drun
 font pango:Terminess Nerd Font Mono 10
 default_border pixel 2
 gaps inner 6
-gaps outer 2
+gaps outer 1
 smart_borders on
 
 # Minimal Dark colors           border    bg       text     indicator child_border
@@ -21,6 +21,8 @@ client.unfocused               #3a3f4a  #14161b  #6c7280  #3a3f4a  #2a2e37
 client.urgent                  #e06c75  #14161b  #f08a93  #e06c75  #e06c75
 
 output * bg  '~/Pictures/wallhaven-jer7jw.png' fit
+# Persist wallpaper chosen via wallchooser across reloads/restarts
+include /home/ri/.config/sway/wallpaper.conf
 # output eDP-1 resolution 1920x1080 position 0,0 scale 1
 
 ### Idle / lock (needs swayidle + swaylock)
@@ -46,6 +48,8 @@ input type:touchpad {
 ### Key bindings
 bindsym $mod+Return exec $term
 bindsym $mod+d exec $menu
+# Wallpaper chooser (rofi)
+bindsym $mod+Shift+w exec /home/ri/.local/bin/wallchooser
 bindsym $mod+Shift+q kill
 bindsym $mod+Shift+c reload
 bindsym $mod+Shift+e exec swaynag -t warning -m 'Exit sway?' -B 'Yes' 'swaymsg exit'
@@ -115,9 +119,6 @@ bindsym $mod+r mode "resize"
 bindsym --locked XF86AudioRaiseVolume exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
 bindsym --locked XF86AudioLowerVolume exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
 bindsym --locked XF86AudioMute exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
-bindsym --locked Shift+F1 exec wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
-bindsym --locked Shift+F2 exec wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-
-bindsym --locked Shift+F3 exec wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+
 bindsym --locked XF86MonBrightnessUp exec brightnessctl set 5%+
 bindsym --locked XF86MonBrightnessDown exec brightnessctl set 5%-
 
